@@ -1,0 +1,20 @@
+name: Publish KeyPulse v0.1.1 prerelease
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-v011.yml']
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish existing experimental release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh api "repos/$GH_REPO/releases/462016246" > release.json
+          jq -e '.tag_name == "v0.1.1" and (.assets | length == 6) and (.assets | all(.state == "uploaded"))' release.json
+          gh api --method PATCH "repos/$GH_REPO/releases/462016246" -F draft=false -F prerelease=true -f body="Experimental desktop build. Unsigned installers; binary safety has not been verified. Do not install or use real TOTP secrets until independent binary analysis is complete. Previous v0.1.0 antivirus detections remain unexplained." --jq '{html_url,draft,prerelease}'
