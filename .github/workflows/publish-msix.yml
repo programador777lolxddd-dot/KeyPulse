@@ -1,0 +1,34 @@
+name: Publish KeyPulse MSIX
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/publish-msix.yml']
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: write
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - name: Retrieve existing successful MSIX build
+        run: |
+          set -euo pipefail
+          run_id=$(gh api "repos/$GH_REPO/actions/workflows/msix.yml/runs?status=success&branch=main&per_page=1" --jq '.workflow_runs[0].id')
+          test -n "$run_id"
+          test "$run_id" != null
+          gh run download "$run_id" --repo "$GH_REPO" --name KeyPulse-MSIX-unsigned --dir dist
+          test -f dist/KeyPulse_0.1.1.0_x64.msix
+          sha256sum dist/KeyPulse_0.1.1.0_x64.msix
+      - name: Publish experimental MSIX
+        run: |
+          set -euo pipefail
+          tag=v0.1.1-msix
+          if gh release view "$tag" --repo "$GH_REPO" >/dev/null 2>&1; then
+            echo 'Release already exists; no assets overwritten.'
+            exit 0
+          fi
+          gh release create "$tag" dist/KeyPulse_0.1.1.0_x64.msix --repo "$GH_REPO" --prerelease --title "KeyPulse v0.1.1 MSIX (unsigned)" --notes "Experimental unsigned MSIX for packaging review. Not Store-signed; binary safety and installation are not verified. Do not install or use real TOTP secrets until independent binary analysis is complete."
