@@ -1,0 +1,98 @@
+name: Build KeyPulse MSIX
+on:
+  push:
+    branches: [main]
+    paths: ['.github/workflows/msix.yml']
+  workflow_dispatch:
+    inputs:
+      identity:
+        description: 'Package Identity Name from Partner Center'
+        default: 'KeyPulse.Desktop'
+        type: string
+      publisher:
+        description: 'Exact Publisher from Partner Center'
+        default: 'CN=KeyPulse'
+        type: string
+permissions:
+  contents: read
+jobs:
+  package:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+      - run: npm install
+      - run: npm audit --audit-level=high
+      - run: cargo generate-lockfile
+        working-directory: src-tauri
+      - run: cargo install cargo-audit --locked
+      - run: cargo audit
+        working-directory: src-tauri
+      - run: npm run tauri -- icon src/logo.svg
+      - run: npm run tauri -- build --no-bundle
+      - name: Package unsigned MSIX
+        shell: pwsh
+        env:
+          PACKAGE_IDENTITY: ${{ inputs.identity || 'KeyPulse.Desktop' }}
+          PACKAGE_PUBLISHER: ${{ inputs.publisher || 'CN=KeyPulse' }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $config = Get-Content src-tauri/tauri.conf.json -Raw | ConvertFrom-Json
+          $version = "$($config.version).0"
+          $cargo = Get-Content src-tauri/Cargo.toml -Raw
+          $name = [regex]::Match($cargo, '(?m)^name\s*=\s*"([^"]+)"').Groups[1].Value
+          if (!$name) { throw 'Cargo package name missing' }
+          $exe = "src-tauri/target/release/$name.exe"
+          if (!(Test-Path $exe)) { throw "Missing executable: $exe" }
+          New-Item -ItemType Directory -Force staging/Assets, dist | Out-Null
+          Copy-Item $exe staging/KeyPulse.exe
+          Add-Type -AssemblyName System.Drawing
+          $source = [System.Drawing.Image]::FromFile((Resolve-Path 'src-tauri/icons/128x128.png').Path)
+          foreach ($size in @(44,50,150)) {
+            $bitmap = [System.Drawing.Bitmap]::new($size,$size)
+            $graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+            $graphics.Clear([System.Drawing.Color]::Transparent)
+            $graphics.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+            $graphics.DrawImage($source,0,0,$size,$size)
+            $bitmap.Save((Join-Path (Get-Location) "staging/Assets/Logo$size.png"),[System.Drawing.Imaging.ImageFormat]::Png)
+            $graphics.Dispose()
+            $bitmap.Dispose()
+          }
+          $source.Dispose()
+          $identity = [System.Security.SecurityElement]::Escape($env:PACKAGE_IDENTITY)
+          $publisher = [System.Security.SecurityElement]::Escape($env:PACKAGE_PUBLISHER)
+          @"
+          <?xml version="1.0" encoding="utf-8"?>
+          <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10" xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities" IgnorableNamespaces="uap rescap">
+            <Identity Name="$identity" Publisher="$publisher" Version="$version" ProcessorArchitecture="x64"/>
+            <Properties>
+              <DisplayName>KeyPulse</DisplayName>
+              <PublisherDisplayName>KeyPulse</PublisherDisplayName>
+              <Logo>Assets\Logo50.png</Logo>
+            </Properties>
+            <Dependencies>
+              <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.26100.0"/>
+            </Dependencies>
+            <Resources><Resource Language="es-ES"/></Resources>
+            <Applications>
+              <Application Id="KeyPulse" Executable="KeyPulse.exe" EntryPoint="Windows.FullTrustApplication">
+                <uap:VisualElements DisplayName="KeyPulse" Description="Experimental TOTP authenticator" BackgroundColor="transparent" Square150x150Logo="Assets\Logo150.png" Square44x44Logo="Assets\Logo44.png"/>
+              </Application>
+            </Applications>
+            <Capabilities><rescap:Capability Name="runFullTrust"/></Capabilities>
+          </Package>
+          "@ | Set-Content staging/AppxManifest.xml -Encoding utf8
+          $makeappx = Get-ChildItem "${env:ProgramFiles(x86)}\Windows Kits\10\bin\*\x64\makeappx.exe" | Sort-Object FullName -Descending | Select-Object -First 1
+          if (!$makeappx) { throw 'Windows SDK MakeAppx not found' }
+          $output = "dist/KeyPulse_${version}_x64.msix"
+          & $makeappx.FullName pack /d staging /p $output /o
+          if ($LASTEXITCODE -ne 0) { throw 'MakeAppx failed' }
+          Get-FileHash $output -Algorithm SHA256 | Format-List
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KeyPulse-MSIX-unsigned
+          path: dist/*.msix
+          if-no-files-found: error
